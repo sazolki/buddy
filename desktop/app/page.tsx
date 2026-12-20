@@ -75,14 +75,28 @@ export default function Home() {
   };
 
   const copyMessage = async (text: string, index: number) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedMessage(index);
-      setNotice('Реплика скопирована.');
-    } catch {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+
+    const copied = document.execCommand('copy');
+    textarea.remove();
+
+    if (!copied) {
       setNotice('Не удалось скопировать реплику.');
+      return;
     }
-  };
+  }
+
+  setCopiedMessage(index);
+  setNotice('Реплика скопирована.');
+};
 
   const exportConversation = () => {
     if (messages.length === 0) return;

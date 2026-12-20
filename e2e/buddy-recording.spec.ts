@@ -7,7 +7,7 @@ import {
 } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -16,12 +16,12 @@ const webDir = join(root, "desktop", "out");
 const electronDir = join(root, "desktop", "node_modules", "electron");
 const wav = join(import.meta.dirname, "fixtures", "speech.wav");
 const origin = "http://127.0.0.1:8080";
-const demoSlowMo = process.env.BUDDY_E2E_DEMO === "1" ? 150 : 0;
+const demoSlowMo = process.env.BUDDY_E2E_DEMO === "1" ? 300 : 0;
 const videoDir = process.env.BUDDY_E2E_VIDEO_DIR;
 
 async function demoPause(): Promise<void> {
   if (demoSlowMo)
-    await new Promise((resolvePause) => setTimeout(resolvePause, demoSlowMo));
+    await new Promise((resolvePause) => setTimeout(resolvePause, 1000));
 }
 
 async function closeBuddy(
@@ -430,23 +430,8 @@ test("[CT-001] copies only the selected message text", async () => {
     server = await startGo(scratch);
     app = await launchBuddy(join(scratch, "electron-profile"));
     const page = await app.firstWindow();
-    let clipboardText = "";
-
-    await page.exposeFunction("__writeClipboard", (text: string) => {
-      clipboardText = text;
-    });
-
-    await page.evaluate(() => {
-      Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: {
-          writeText: (text: string) =>
-            (window as any).__writeClipboard(text),
-        },
-      });
-    });
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-
+    await demoPause();
     await page.locator(".conversation").click();
 
     const response = page.waitForResponse(
@@ -460,10 +445,14 @@ test("[CT-001] copies only the selected message text", async () => {
     await response;
 
     await page.getByRole("button", { name: "Копировать реплику 1" }).click();
-    await expect.poll(() => clipboardText).toBe("I like to practice English");
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe("I like to practice English");
 
     await page.getByRole("button", { name: "Копировать реплику 2" }).click();
-    await expect.poll(() => clipboardText).toBe("That sounds great!");
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe("That sounds great!");
   } finally {
     await closeBuddy(app, "CT-001");
     await stopProcess(server);
@@ -495,7 +484,7 @@ test("[CT-002] exports the current conversation as Markdown", async () => {
     await page.keyboard.up("Space");
     await response;
 
-    await page.evaluate(() => {
+        await page.evaluate(() => {
       const state = window as typeof window & {
         __exportedBlob?: Blob;
         __exportedFilename?: string;
@@ -513,7 +502,9 @@ test("[CT-002] exports the current conversation as Markdown", async () => {
       };
     });
 
-    await page.getByRole("button", { name: "Экспортировать разговор" }).click();
+    await page
+      .getByRole("button", { name: "Экспортировать разговор" })
+      .click();
 
     const exported = await page.evaluate(async () => {
       const state = window as typeof window & {
@@ -540,8 +531,8 @@ test("[CT-002] exports the current conversation as Markdown", async () => {
       exported.markdown!.indexOf("That sounds great!"),
     );
   } finally {
-    await closeBuddy(app, "CT-002");
-    await stopProcess(server);
+    await app?.close();
+    server?.kill();
     await rm(scratch, { recursive: true, force: true });
   }
 });
