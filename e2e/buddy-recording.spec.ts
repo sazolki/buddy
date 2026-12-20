@@ -7,7 +7,7 @@ import {
 } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createConnection } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -415,6 +415,132 @@ test("denial and early keyup leave recording inactive", async () => {
     await expect(page.getByRole("button", { name: "Записать" })).toBeVisible();
   } finally {
     if (app) await app.close();
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+
+test("[CT-001] copies only the selected message text", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+    let clipboardText = "";
+
+    await page.exposeFunction("__writeClipboard", (text: string) => {
+      clipboardText = text;
+    });
+
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: (text: string) =>
+            (window as any).__writeClipboard(text),
+        },
+      });
+    });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+
+    await page.locator(".conversation").click();
+
+    const response = page.waitForResponse(
+      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    );
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await page.keyboard.up("Space");
+    await response;
+
+    await page.getByRole("button", { name: "Копировать реплику 1" }).click();
+    await expect.poll(() => clipboardText).toBe("I like to practice English");
+
+    await page.getByRole("button", { name: "Копировать реплику 2" }).click();
+    await expect.poll(() => clipboardText).toBe("That sounds great!");
+  } finally {
+    await closeBuddy(app, "CT-001");
+    await stopProcess(server);
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+
+
+test("[CT-002] exports the current conversation as Markdown", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "buddy-e2e-"));
+  let server: ChildProcess | undefined;
+  let app: ElectronApplication | undefined;
+
+  try {
+    server = await startGo(scratch);
+    app = await launchBuddy(join(scratch, "electron-profile"));
+    const page = await app.firstWindow();
+
+    await page.locator(".conversation").click();
+
+    const response = page.waitForResponse(
+      (value) => value.url().endsWith("/v1/turns") && value.status() === 200,
+    );
+    await page.keyboard.down("Space");
+    await expect(
+      page.getByRole("button", { name: "Остановить и отправить" }),
+    ).toBeVisible();
+    await page.keyboard.up("Space");
+    await response;
+
+    await page.evaluate(() => {
+      const state = window as typeof window & {
+        __exportedBlob?: Blob;
+        __exportedFilename?: string;
+      };
+
+      URL.createObjectURL = (blob: Blob) => {
+        state.__exportedBlob = blob;
+        return "blob:buddy-export";
+      };
+
+      URL.revokeObjectURL = () => {};
+
+      HTMLAnchorElement.prototype.click = function () {
+        state.__exportedFilename = this.download;
+      };
+    });
+
+    await page.getByRole("button", { name: "Экспортировать разговор" }).click();
+
+    const exported = await page.evaluate(async () => {
+      const state = window as typeof window & {
+        __exportedBlob?: Blob;
+        __exportedFilename?: string;
+      };
+
+      return {
+        filename: state.__exportedFilename,
+        markdown: await state.__exportedBlob?.text(),
+      };
+    });
+
+    expect(exported.filename).toMatch(/\.md$/);
+    expect(exported.markdown).toContain(
+      "### Вы\n\nI like to practice English",
+    );
+    expect(exported.markdown).toContain(
+      "### Buddy\n\nThat sounds great!",
+    );
+    expect(
+      exported.markdown!.indexOf("I like to practice English"),
+    ).toBeLessThan(
+      exported.markdown!.indexOf("That sounds great!"),
+    );
+  } finally {
+    await closeBuddy(app, "CT-002");
     await stopProcess(server);
     await rm(scratch, { recursive: true, force: true });
   }
